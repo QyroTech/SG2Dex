@@ -55,13 +55,23 @@ def create_trained_policy(
         model.paligemma_with_expert.to_bfloat16_for_selected_params("bfloat16")
     else:
         model = train_config.model.load(_model.restore_params(checkpoint_dir / "params", dtype=jnp.bfloat16))
-    data_config = train_config.data.create(train_config.assets_dirs, train_config.model)
+    data_config = train_config.data.create_for_inference(train_config.assets_dirs, train_config.model)
     if norm_stats is None:
         # We are loading the norm stats from the checkpoint instead of the config assets dir to make sure
         # that the policy is using the same normalization stats as the original training process.
         if data_config.asset_id is None:
             raise ValueError("Asset id is required to load norm stats.")
-        norm_stats = _checkpoints.load_norm_stats(checkpoint_dir / "assets", data_config.asset_id)
+        layout = (
+            train_config.data.norm_layout(train_config.model)
+            if isinstance(train_config.data, _config.LeRobotA2DDataConfig | _config.LeRobotFrankaLeapDataConfig)
+            else None
+        )
+        norm_stats = _checkpoints.load_norm_stats(
+            checkpoint_dir / "assets",
+            data_config.asset_id,
+            layout=layout,
+            skip_validation=train_config.data.assets.skip_validation,
+        )
 
     # Determine the device to use for PyTorch models
     if is_pytorch and pytorch_device is None:

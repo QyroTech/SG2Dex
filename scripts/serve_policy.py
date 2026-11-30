@@ -28,6 +28,10 @@ class Checkpoint:
     config: str
     # Checkpoint directory (e.g., "checkpoints/pi0_aloha_sim/exp/10000").
     dir: str
+    # Override a shared norm asset ID stored inside this checkpoint.
+    asset_id: str | None = None
+    # Explicitly allow a checkpoint norm JSON without manifest/layout checks.
+    skip_norm_validation: bool = False
 
 
 @dataclasses.dataclass
@@ -89,9 +93,15 @@ def create_policy(args: Args) -> _policy.Policy:
     """Create a policy from the given arguments."""
     match args.policy:
         case Checkpoint():
-            return _policy_config.create_trained_policy(
-                _config.get_config(args.policy.config), args.policy.dir, default_prompt=args.default_prompt
-            )
+            config = _config.get_config(args.policy.config)
+            if args.policy.asset_id is not None or args.policy.skip_norm_validation:
+                assets = dataclasses.replace(
+                    config.data.assets,
+                    asset_id=args.policy.asset_id or config.data.assets.asset_id,
+                    skip_validation=args.policy.skip_norm_validation,
+                )
+                config = dataclasses.replace(config, data=dataclasses.replace(config.data, assets=assets))
+            return _policy_config.create_trained_policy(config, args.policy.dir, default_prompt=args.default_prompt)
         case Default():
             return create_default_policy(args.env, default_prompt=args.default_prompt)
 

@@ -17,14 +17,17 @@ import openpi.models.model as _model
 import openpi.models.pi0_config as pi0_config
 import openpi.models.pi0_fast as pi0_fast
 import openpi.models.tokenizer as _tokenizer
+import openpi.policies.a2d_policy as a2d_policy
 import openpi.policies.aloha_policy as aloha_policy
 import openpi.policies.droid_policy as droid_policy
+import openpi.policies.franka_leaphand_policy as franka_leaphand_policy
 import openpi.policies.libero_policy as libero_policy
 import openpi.shared.download as _download
 import openpi.shared.normalize as _normalize
 import openpi.training.droid_rlds_dataset as droid_rlds_dataset
 import openpi.training.misc.polaris_config as polaris_config
 import openpi.training.misc.roboarena_config as roboarena_config
+import openpi.training.norm_assets as _norm_assets
 import openpi.training.optimizer as _optimizer
 import openpi.training.weight_loaders as weight_loaders
 import openpi.transforms as _transforms
@@ -59,6 +62,9 @@ class AssetsConfig:
     # Asset id. If not provided, the repo id will be used. This allows users to reference assets that describe
     # different robot platforms.
     asset_id: str | None = None
+    # Explicitly bypass dexterous norm manifest/hash/layout validation. The JSON
+    # file is still required and must be readable.
+    skip_validation: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -69,6 +75,8 @@ class DataConfig:
     asset_id: str | None = None
     # Contains precomputed normalization stats. If None, normalization will not be performed.
     norm_stats: dict[str, _transforms.NormStats] | None = None
+    # Validated bundle metadata saved alongside the active stats in checkpoints.
+    norm_manifest: dict[str, Any] | None = None
 
     # Used to adopt the inputs from a dataset specific format to a common format
     # which is expected by the data transforms.
@@ -171,6 +179,8 @@ class DataConfigFactory(abc.ABC):
     assets: AssetsConfig = dataclasses.field(default_factory=AssetsConfig)
     # Base config that will be updated by the factory.
     base_config: tyro.conf.Suppress[DataConfig | None] = None
+    # Internal construction mode for norm generation and checkpoint inference.
+    load_norm_stats: tyro.conf.Suppress[bool] = True
 
     @abc.abstractmethod
     def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
@@ -183,9 +193,17 @@ class DataConfigFactory(abc.ABC):
             self.base_config or DataConfig(),
             repo_id=repo_id,
             asset_id=asset_id,
-            norm_stats=self._load_norm_stats(epath.Path(self.assets.assets_dir or assets_dirs), asset_id),
+            norm_stats=(
+                self._load_norm_stats(epath.Path(self.assets.assets_dir or assets_dirs), asset_id)
+                if self.load_norm_stats
+                else None
+            ),
             use_quantile_norm=model_config.model_type != ModelType.PI0,
         )
+
+    def create_for_inference(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
+        """Build transforms without touching external training norm assets."""
+        return dataclasses.replace(self, load_norm_stats=False).create(assets_dirs, model_config)
 
     def _load_norm_stats(self, assets_dir: epath.Path, asset_id: str | None) -> dict[str, _transforms.NormStats] | None:
         if asset_id is None:
@@ -274,6 +292,260 @@ class LeRobotAlohaDataConfig(DataConfigFactory):
             repack_transforms=self.repack_transforms,
             data_transforms=data_transforms,
             model_transforms=model_transforms,
+            action_sequence_keys=self.action_sequence_keys,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class _RepackWithOptionalFields(_transforms.DataTransformFn):
+    """Applies a required-field repack and retains selected fields when present."""
+
+    repack: _transforms.RepackTransform
+    optional_fields: tuple[str, ...] = (
+        "prompt",
+        "index",
+        "episode_index",
+        "frame_index",
+        "task_index",
+        "task",
+        "timestamp",
+        "observation.timestamp",
+    )
+
+    def __call__(self, data: dict[str, Any]) -> dict[str, Any]:
+        repacked = self.repack(data)
+        for field in self.optional_fields:
+            if field in data:
+                repacked[field] = data[field]
+        return repacked
+
+
+class _DexterousNormConfig(DataConfigFactory):
+    """Shared norm asset resolution; robot data transforms stay separate."""
+
+    def norm_layout(self, model_config: _model.BaseModelConfig) -> _norm_assets.NormLayout:
+        raise NotImplementedError
+
+    def norm_asset_id(self, model_config: _model.BaseModelConfig) -> str:
+        if self.assets.asset_id is not None:
+            return self.assets.asset_id
+        layout = self.norm_layout(model_config)
+        if layout.repo_id is None:
+            raise ValueError("repo_id is required to resolve dexterous norm assets")
+        return f"{layout.profile}/{layout.repo_id}/{layout.fingerprint}"
+
+    def norm_stats_dir(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> pathlib.Path:
+        root = self.assets.assets_dir or str(pathlib.Path(assets_dirs).parent / "norms")
+        asset_id = self.norm_asset_id(model_config)
+        if "://" in root:
+            return _download.maybe_download(f"{root.rstrip('/')}/{asset_id}")
+        return pathlib.Path(root).expanduser().resolve() / asset_id
+
+    def create_base_config(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
+        layout = self.norm_layout(model_config)
+        stats = None
+        manifest = None
+        if self.load_norm_stats:
+            directory = self.norm_stats_dir(assets_dirs, model_config)
+            stats = _norm_assets.load_and_validate(directory, layout, skip_validation=self.assets.skip_validation)
+            if not self.assets.skip_validation:
+                manifest = _norm_assets.validate_bundle(directory, layout, stats)
+        return dataclasses.replace(
+            self.base_config or DataConfig(),
+            repo_id=layout.repo_id,
+            asset_id=self.norm_asset_id(model_config),
+            norm_stats=stats,
+            norm_manifest=manifest,
+            use_quantile_norm=layout.use_quantile_norm,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class LeRobotA2DDataConfig(_DexterousNormConfig):
+    """LeRobot profile for A2D's three-camera, 30D-state, 26D-action layout.
+
+    The dataset is assumed to already be in LeRobot format. ``state_idx`` and the
+    two action index lists describe the raw feature layout; their concatenation is
+    the model action order. Padding to the model dimension is done by the normal
+    model transform and is therefore shared with every other profile.
+    """
+
+    action_sequence_keys: Sequence[str] = ("action",)
+    # Optional collection identity when repo_id identifies a task within it.
+    dataset_id: str | None = None
+    state_idx: Sequence[int] = tuple(range(30))
+    action_arm_idx: Sequence[int] = tuple(range(14))
+    action_hand_idx: Sequence[int] = tuple(range(14, 26))
+    camera_keys: Sequence[str] = (
+        "observation.images.top_head",
+        "observation.images.hand_left",
+        "observation.images.hand_right",
+    )
+    # The dataset sample's prompt is preferred; this is used only as a fallback.
+    default_prompt: str | None = None
+
+    def __post_init__(self) -> None:
+        state_idx = tuple(int(index) for index in self.state_idx)
+        action_arm_idx = tuple(int(index) for index in self.action_arm_idx)
+        action_hand_idx = tuple(int(index) for index in self.action_hand_idx)
+        camera_keys = tuple(self.camera_keys)
+        if not state_idx:
+            raise ValueError("state_idx must select at least one state dimension")
+        if not action_arm_idx or not action_hand_idx:
+            raise ValueError("action_arm_idx and action_hand_idx must both be non-empty")
+        if any(index < 0 for index in (*state_idx, *action_arm_idx, *action_hand_idx)):
+            raise ValueError("state_idx and action indices must be non-negative")
+        if len(set(state_idx)) != len(state_idx):
+            raise ValueError(f"state_idx must not contain duplicates, got {state_idx}")
+        action_idx = (*action_arm_idx, *action_hand_idx)
+        if len(set(action_idx)) != len(action_idx):
+            raise ValueError(f"action indices must not contain duplicates, got {action_idx}")
+        if len(camera_keys) != 3:
+            raise ValueError(f"A2D requires exactly three camera keys, got {camera_keys}")
+        object.__setattr__(self, "state_idx", state_idx)
+        object.__setattr__(self, "action_arm_idx", action_arm_idx)
+        object.__setattr__(self, "action_hand_idx", action_hand_idx)
+        object.__setattr__(self, "camera_keys", camera_keys)
+
+    @property
+    def state_indices(self) -> Sequence[int]:
+        return self.state_idx
+
+    @property
+    def action_indices(self) -> tuple[int, ...]:
+        return (*self.action_arm_idx, *self.action_hand_idx)
+
+    def norm_layout(self, model_config: _model.BaseModelConfig) -> _norm_assets.NormLayout:
+        return _norm_assets.NormLayout(
+            profile="a2d",
+            repo_id=None if self.repo_id is tyro.MISSING else self.repo_id,
+            state_idx=tuple(self.state_idx),
+            action_idx=self.action_indices,
+            action_arm_idx=tuple(self.action_arm_idx),
+            action_hand_idx=tuple(self.action_hand_idx),
+            action_sequence_keys=tuple(self.action_sequence_keys),
+            action_stats_dim=model_config.action_dim,
+            use_quantile_norm=model_config.model_type != ModelType.PI0,
+            action_transform="select_then_pad_to_model_action_dim",
+            dataset_id=self.dataset_id,
+        )
+
+    @override
+    def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
+        if model_config.action_dim < max(len(self.state_idx), len(self.action_indices)):
+            raise ValueError(
+                "model.action_dim must accommodate the selected A2D state and action dimensions: "
+                f"got action_dim={model_config.action_dim}, state={len(self.state_idx)}, "
+                f"action={len(self.action_indices)}"
+            )
+        repack_transforms = _transforms.Group(
+            inputs=[
+                _RepackWithOptionalFields(
+                    _transforms.RepackTransform(
+                        {
+                            "image_front": self.camera_keys[0],
+                            "image_left": self.camera_keys[1],
+                            "image_right": self.camera_keys[2],
+                            "state": "observation.state",
+                            "actions": "action",
+                        }
+                    )
+                )
+            ]
+        )
+        data_transforms = _transforms.Group(
+            inputs=[
+                a2d_policy.A2DInputs(
+                    action_dim=model_config.action_dim,
+                    state_indices=list(self.state_idx),
+                    action_indices=list(self.action_indices),
+                    action_arm_indices=list(self.action_arm_idx),
+                    action_hand_indices=list(self.action_hand_idx),
+                )
+            ],
+            outputs=[
+                a2d_policy.A2DOutputs(
+                    action_dim=model_config.action_dim,
+                    action_indices=self.action_indices,
+                )
+            ],
+        )
+        return dataclasses.replace(
+            self.create_base_config(assets_dirs, model_config),
+            repack_transforms=repack_transforms,
+            data_transforms=data_transforms,
+            model_transforms=ModelTransformFactory(default_prompt=self.default_prompt)(model_config),
+            action_sequence_keys=self.action_sequence_keys,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class LeRobotFrankaLeapDataConfig(_DexterousNormConfig):
+    """LeRobot profile for one side camera, 23D state, and 22D Franka+LEAP actions."""
+
+    action_sequence_keys: Sequence[str] = ("action",)
+    state_indices: Sequence[int] = tuple(range(franka_leaphand_policy.STATE_DIM))
+    camera_key: str = "observation.images.side_camera_256"
+    # The dataset sample's prompt is preferred; this is used only as a fallback.
+    default_prompt: str | None = None
+
+    def __post_init__(self) -> None:
+        state_indices = tuple(int(index) for index in self.state_indices)
+        if not state_indices:
+            raise ValueError("state_indices must select at least one state dimension")
+        if any(index < 0 or index >= franka_leaphand_policy.STATE_DIM for index in state_indices):
+            raise ValueError(f"state_indices must be in [0, {franka_leaphand_policy.STATE_DIM}), got {state_indices}")
+        if len(set(state_indices)) != len(state_indices):
+            raise ValueError(f"state_indices must not contain duplicates, got {state_indices}")
+        if not self.camera_key:
+            raise ValueError("camera_key must not be empty")
+        object.__setattr__(self, "state_indices", state_indices)
+
+    def norm_layout(self, model_config: _model.BaseModelConfig) -> _norm_assets.NormLayout:
+        return _norm_assets.NormLayout(
+            profile="franka_leaphand",
+            repo_id=None if self.repo_id is tyro.MISSING else self.repo_id,
+            state_idx=tuple(self.state_indices),
+            action_idx=tuple(range(franka_leaphand_policy.ACTION_DIM)),
+            action_arm_idx=tuple(range(franka_leaphand_policy.ARM_ACTION_DIM)),
+            action_hand_idx=tuple(range(franka_leaphand_policy.ARM_ACTION_DIM, franka_leaphand_policy.ACTION_DIM)),
+            action_sequence_keys=tuple(self.action_sequence_keys),
+            action_stats_dim=franka_leaphand_policy.ACTION_DIM,
+            use_quantile_norm=model_config.model_type != ModelType.PI0,
+        )
+
+    @override
+    def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
+        if model_config.action_dim < max(len(self.state_indices), franka_leaphand_policy.ACTION_DIM):
+            raise ValueError(
+                "model.action_dim must accommodate the selected Franka+LEAP state and 22D action: "
+                f"got action_dim={model_config.action_dim}, state={len(self.state_indices)}"
+            )
+        return dataclasses.replace(
+            self.create_base_config(assets_dirs, model_config),
+            repack_transforms=_transforms.Group(
+                inputs=[
+                    _RepackWithOptionalFields(
+                        _transforms.RepackTransform(
+                            {
+                                "image": self.camera_key,
+                                "state": "observation.state",
+                                "actions": "action",
+                            }
+                        )
+                    )
+                ]
+            ),
+            data_transforms=_transforms.Group(
+                inputs=[
+                    franka_leaphand_policy.FrankaLeapInputs(
+                        model_type=model_config.model_type,
+                        state_indices=self.state_indices,
+                    )
+                ],
+                outputs=[franka_leaphand_policy.FrankaLeapOutputs()],
+            ),
+            model_transforms=ModelTransformFactory(default_prompt=self.default_prompt)(model_config),
             action_sequence_keys=self.action_sequence_keys,
         )
 
@@ -761,6 +1033,29 @@ _CONFIGS = [
         pytorch_weight_path="/path/to/your/pytorch_weight_path",
         num_train_steps=30_000,
     ),
+    # Robot-profile configs. Supply --data.repo-id and optionally --data.default-prompt.
+    # when running the shared train.py entry point.
+    TrainConfig(
+        name="pi05_a2d",
+        model=pi0_config.Pi0Config(pi05=True, action_dim=32, action_horizon=50),
+        data=LeRobotA2DDataConfig(),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        batch_size=1,
+    ),
+    TrainConfig(
+        name="pi05_franka_leap",
+        model=pi0_config.Pi0Config(pi05=True, action_dim=32, action_horizon=50),
+        data=LeRobotFrankaLeapDataConfig(),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        batch_size=1,
+    ),
+    TrainConfig(
+        name="pi05_franka_leaphand",
+        model=pi0_config.Pi0Config(pi05=True, action_dim=32, action_horizon=50),
+        data=LeRobotFrankaLeapDataConfig(),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        batch_size=1,
+    ),
     #
     # Fine-tuning Aloha configs.
     #
@@ -969,6 +1264,33 @@ _CONFIGS = [
     *roboarena_config.get_roboarena_configs(),
     *polaris_config.get_polaris_configs(),
 ]
+
+# Concrete dataset examples for bashes/. Keep all model/training defaults from
+# the corresponding robot template; only the dataset contract changes.
+_CONFIGS.extend(
+    [
+        dataclasses.replace(
+            next(config for config in _CONFIGS if config.name == "pi05_a2d"),
+            name="pi05_a2d_10411",
+            data=LeRobotA2DDataConfig(
+                repo_id="task_8647",
+                dataset_id="10411",
+                state_idx=(*range(38, 52), *range(12)),
+                action_arm_idx=tuple(range(26, 40)),
+                action_hand_idx=tuple(range(12)),
+                base_config=DataConfig(prompt_from_task=True),
+            ),
+        ),
+        dataclasses.replace(
+            next(config for config in _CONFIGS if config.name == "pi05_franka_leaphand"),
+            name="pi05_franka_arrange_flowers",
+            data=LeRobotFrankaLeapDataConfig(
+                repo_id="flower_v9_c",
+                base_config=DataConfig(prompt_from_task=True),
+            ),
+        ),
+    ]
+)
 
 if len({config.name for config in _CONFIGS}) != len(_CONFIGS):
     raise ValueError("Config names must be unique.")

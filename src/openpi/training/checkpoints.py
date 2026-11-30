@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures as futures
 import dataclasses
+import hashlib
+import json
 import logging
 from typing import Protocol
 
@@ -13,7 +15,9 @@ import orbax.checkpoint.future as future
 
 from openpi.shared import array_typing as at
 import openpi.shared.normalize as _normalize
+import openpi.training.config as _config
 import openpi.training.data_loader as _data_loader
+import openpi.training.norm_assets as _norm_assets
 import openpi.training.utils as training_utils
 
 
@@ -62,6 +66,22 @@ def initialize_checkpoint_dir(
     return mngr, resuming
 
 
+def save_norm_stats(assets_dir: epath.Path | str, data_config: _config.DataConfig) -> None:
+    """Snapshot active stats and any validated manifest for either trainer."""
+    if data_config.norm_stats is None or data_config.asset_id is None:
+        return
+    target_dir = epath.Path(assets_dir) / data_config.asset_id
+    _normalize.save(target_dir, data_config.norm_stats)
+    if data_config.norm_manifest is not None:
+        # Re-serialization may change bytes; hash the saved active stats.
+        manifest = dict(data_config.norm_manifest)
+        manifest["norm_stats"] = {
+            **manifest["norm_stats"],
+            "sha256": hashlib.sha256((target_dir / "norm_stats.json").read_bytes()).hexdigest(),
+        }
+        (target_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+
+
 def save_state(
     checkpoint_manager: ocp.CheckpointManager,
     state: training_utils.TrainState,
@@ -69,11 +89,7 @@ def save_state(
     step: int,
 ):
     def save_assets(directory: epath.Path):
-        # Save the normalization stats.
-        data_config = data_loader.data_config()
-        norm_stats = data_config.norm_stats
-        if norm_stats is not None and data_config.asset_id is not None:
-            _normalize.save(directory / data_config.asset_id, norm_stats)
+        save_norm_stats(directory, data_loader.data_config())
 
     # Split params that can be used for inference into a separate item.
     with at.disable_typechecking():
@@ -107,9 +123,19 @@ def restore_state(
     return _merge_params(restored["train_state"], restored["params"])
 
 
-def load_norm_stats(assets_dir: epath.Path | str, asset_id: str) -> dict[str, _normalize.NormStats] | None:
+def load_norm_stats(
+    assets_dir: epath.Path | str,
+    asset_id: str,
+    *,
+    layout: _norm_assets.NormLayout | None = None,
+    skip_validation: bool = False,
+) -> dict[str, _normalize.NormStats] | None:
     norm_stats_dir = epath.Path(assets_dir) / asset_id
-    norm_stats = _normalize.load(norm_stats_dir)
+    norm_stats = (
+        _norm_assets.load_and_validate(norm_stats_dir, layout, skip_validation=skip_validation)
+        if layout is not None
+        else _normalize.load(norm_stats_dir)
+    )
     logging.info(f"Loaded norm stats from {norm_stats_dir}")
     return norm_stats
 

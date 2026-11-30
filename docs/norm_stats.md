@@ -1,5 +1,8 @@
 # Normalization statistics
 
+For A2D and Franka + LEAP, see [shared norm bundles](norm_assets.md) for current
+computation overrides, path resolution, strict validation, and the explicit bypass.
+
 Following common practice, our models normalize the proprioceptive state inputs and action targets during policy training and inference. The statistics used for normalization are computed over the training data and stored alongside the model checkpoint.
 
 ## Reloading normalization statistics
