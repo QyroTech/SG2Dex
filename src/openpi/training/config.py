@@ -826,6 +826,25 @@ class TrainConfig:
     def __post_init__(self) -> None:
         if self.resume and self.overwrite:
             raise ValueError("Cannot resume and overwrite at the same time.")
+        if isinstance(self.model, pi0_config.Pi05SEPV1Config):
+            if not isinstance(self.data, LeRobotA2DDataConfig | LeRobotFrankaLeapDataConfig):
+                raise ValueError("PiSepV1 requires an A2D or Franka + LEAP DataConfig to define its action layout")
+            layout = self.data.norm_layout(self.model)
+            if len(layout.action_idx) > self.model.action_dim:
+                raise ValueError(
+                    f"PiSepV1 model.action_dim={self.model.action_dim} cannot fit "
+                    f"the {len(layout.action_idx)} selected action dimensions"
+                )
+            model_positions = {raw_index: position for position, raw_index in enumerate(layout.action_idx)}
+            object.__setattr__(
+                self,
+                "model",
+                dataclasses.replace(
+                    self.model,
+                    arm_indices=tuple(model_positions[index] for index in layout.action_arm_idx),
+                    hand_indices=tuple(model_positions[index] for index in layout.action_hand_idx),
+                ),
+            )
 
 
 # Use `get_config` if you need to get a config by name in your code.
@@ -1291,6 +1310,26 @@ _CONFIGS.extend(
         ),
     ]
 )
+
+# DAM uses the same datasets, model shapes, and initialization checkpoint as
+# their Pi0.5 baselines. The attention ablation changes only suffix visibility.
+for _base_name in ("pi05_a2d_10411", "pi05_franka_arrange_flowers"):
+    _base = next(config for config in _CONFIGS if config.name == _base_name)
+    _dam = dataclasses.replace(
+        _base,
+        name=_base_name.replace("pi05_", "pisepv1_", 1),
+        model=pi0_config.Pi05SEPV1Config(action_dim=_base.model.action_dim, action_horizon=_base.model.action_horizon),
+    )
+    _CONFIGS.extend(
+        [
+            _dam,
+            dataclasses.replace(
+                _dam,
+                name=f"{_dam.name}_attn_bidirectional",
+                model=dataclasses.replace(_dam.model, suffix_attention_pattern="bidirectional"),
+            ),
+        ]
+    )
 
 if len({config.name for config in _CONFIGS}) != len(_CONFIGS):
     raise ValueError("Config names must be unique.")

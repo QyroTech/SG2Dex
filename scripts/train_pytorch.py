@@ -305,6 +305,8 @@ def log_memory_usage(device, step, phase="unknown"):
 
 
 def train_loop(config: _config.TrainConfig):
+    if isinstance(config.model, openpi.models.pi0_config.Pi05SEPV1Config):
+        raise NotImplementedError("PiSepV1 training requires the JAX entry point scripts/train.py")
     use_ddp, local_rank, device = setup_ddp()
     is_main = (not use_ddp) or (dist.get_rank() == 0)
     set_seed(config.seed, local_rank)

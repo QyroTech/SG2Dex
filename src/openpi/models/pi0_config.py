@@ -1,10 +1,11 @@
 import dataclasses
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import flax.nnx as nnx
 import jax
 import jax.numpy as jnp
 from typing_extensions import override
+import tyro
 
 from openpi.models import model as _model
 import openpi.models.gemma as _gemma
@@ -13,6 +14,7 @@ import openpi.shared.nnx_utils as nnx_utils
 
 if TYPE_CHECKING:
     from openpi.models.pi0 import Pi0
+    from openpi.models.pi0_sep_v1 import Pi0_sep_v1
 
 
 @dataclasses.dataclass(frozen=True)
@@ -106,3 +108,79 @@ class Pi0Config(_model.BaseModelConfig):
         if not filters:
             return nnx.Nothing
         return nnx.All(*filters)
+
+
+@dataclasses.dataclass(frozen=True)
+class Pi05SEPV1Config(Pi0Config):
+    """Pi0.5 with independent arm and hand action-token streams.
+
+    ``arm_indices`` and ``hand_indices`` are filled by the data/configuration
+    layer for a concrete robot.  Empty tuples are intentionally accepted so a
+    generic template config can still be parsed and inspected; model execution
+    requires both groups to be supplied.
+    """
+
+    pi05: bool = True
+    arm_indices: tyro.conf.Suppress[tuple[int, ...]] = ()
+    hand_indices: tyro.conf.Suppress[tuple[int, ...]] = ()
+    suffix_attention_pattern: Literal["arm_to_hand", "bidirectional"] = "arm_to_hand"
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        if not self.pi05:
+            raise ValueError("Pi05SEPV1Config requires pi05=True")
+        if not self.discrete_state_input:
+            raise ValueError("Pi05SEPV1Config requires discrete_state_input=True")
+        if self.suffix_attention_pattern not in ("arm_to_hand", "bidirectional"):
+            raise ValueError(
+                "suffix_attention_pattern must be 'arm_to_hand' or 'bidirectional', "
+                f"got {self.suffix_attention_pattern!r}"
+            )
+
+        for name, indices in (("arm_indices", self.arm_indices), ("hand_indices", self.hand_indices)):
+            if not isinstance(indices, tuple):
+                raise ValueError(f"{name} must be a tuple of integer indices, got {type(indices).__name__}")
+            if any(type(index) is not int for index in indices):  # bool is not a valid action index.
+                raise ValueError(f"{name} must contain only integer indices, got {indices!r}")
+            if any(index < 0 for index in indices):
+                raise ValueError(f"{name} must contain non-negative indices, got {indices!r}")
+            if len(set(indices)) != len(indices):
+                raise ValueError(f"{name} must not contain duplicates, got {indices!r}")
+
+        # A pair of empty tuples is the template form.  A one-sided split is
+        # almost certainly a configuration mistake and cannot be represented by
+        # the two-stream model.
+        if bool(self.arm_indices) != bool(self.hand_indices):
+            raise ValueError("arm_indices and hand_indices must both be empty or both be non-empty")
+        overlap = set(self.arm_indices).intersection(self.hand_indices)
+        if overlap:
+            raise ValueError(f"arm_indices and hand_indices must not overlap, got {sorted(overlap)}")
+
+    def validate_action_indices(self) -> None:
+        """Validate index bounds after data layout resolution.
+
+        TrainConfig resolves the action layout after Tyro has parsed all
+        overrides.  Delaying only this check allows an action-dimension/data
+        override to replace stale template indices before model allocation.
+        """
+        for name, indices in (("arm_indices", self.arm_indices), ("hand_indices", self.hand_indices)):
+            if any(index >= self.action_dim for index in indices):
+                raise ValueError(f"{name} must be in [0, {self.action_dim}), got {indices!r}")
+
+    @property
+    @override
+    def model_type(self) -> _model.ModelType:
+        # PiSepV1 uses the regular Pi0.5 data/model transforms.  It is not a
+        # new data model type, even though it has a distinct JAX parameter tree.
+        return _model.ModelType.PI05
+
+    @override
+    def create(self, rng: at.KeyArrayLike) -> "Pi0_sep_v1":
+        from openpi.models.pi0_sep_v1 import Pi0_sep_v1
+
+        return Pi0_sep_v1(self, rngs=nnx.Rngs(rng))
+
+    @override
+    def load_pytorch(self, train_config, weight_path: str):
+        raise NotImplementedError("Pi05SEPV1 does not support loading PyTorch checkpoints")
