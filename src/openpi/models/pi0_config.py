@@ -1,5 +1,5 @@
 import dataclasses
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import flax.nnx as nnx
 import jax
@@ -124,7 +124,6 @@ class Pi05SEPV1Config(Pi0Config):
     pi05: bool = True
     arm_indices: tyro.conf.Suppress[tuple[int, ...]] = ()
     hand_indices: tyro.conf.Suppress[tuple[int, ...]] = ()
-    suffix_attention_pattern: Literal["arm_to_hand", "bidirectional"] = "arm_to_hand"
 
     def __post_init__(self):
         super().__post_init__()
@@ -133,11 +132,6 @@ class Pi05SEPV1Config(Pi0Config):
             raise ValueError("Pi05SEPV1Config requires pi05=True")
         if not self.discrete_state_input:
             raise ValueError("Pi05SEPV1Config requires discrete_state_input=True")
-        if self.suffix_attention_pattern not in ("arm_to_hand", "bidirectional"):
-            raise ValueError(
-                "suffix_attention_pattern must be 'arm_to_hand' or 'bidirectional', "
-                f"got {self.suffix_attention_pattern!r}"
-            )
 
         for name, indices in (("arm_indices", self.arm_indices), ("hand_indices", self.hand_indices)):
             if not isinstance(indices, tuple):

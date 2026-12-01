@@ -12,7 +12,7 @@ from openpi.models.pi0_sep_v1 import make_suffix_ar_mask
 from openpi.shared import nnx_utils
 
 
-def _config(**kwargs) -> pi0_config.Pi05SEPV1Config:
+def _config() -> pi0_config.Pi05SEPV1Config:
     return pi0_config.Pi05SEPV1Config(
         paligemma_variant="dummy",
         action_expert_variant="dummy",
@@ -20,22 +20,11 @@ def _config(**kwargs) -> pi0_config.Pi05SEPV1Config:
         action_horizon=2,
         arm_indices=(0, 2),
         hand_indices=(4, 6),
-        **kwargs,
     )
 
 
-@pytest.mark.parametrize(
-    ("pattern", "expected"),
-    [
-        ("arm_to_hand", [True, False, True, False]),
-        ("bidirectional", [True, False, False, False]),
-    ],
-)
-def test_suffix_attention_patterns(pattern, expected):
-    np.testing.assert_array_equal(
-        make_suffix_ar_mask(2, pattern=pattern),
-        np.asarray(expected, dtype=np.bool_),
-    )
+def test_suffix_attention_pattern():
+    np.testing.assert_array_equal(make_suffix_ar_mask(2), [True, False, True, False])
 
 
 def test_suffix_attention_pattern_visibility_and_kv_cache_parity():
@@ -43,27 +32,25 @@ def test_suffix_attention_pattern_visibility_and_kv_cache_parity():
     suffix_mask = jnp.ones((1, 4), dtype=jnp.bool_)
     prefix_ar_mask = jnp.zeros((3,), dtype=jnp.bool_)
 
-    for pattern in ("arm_to_hand", "bidirectional"):
-        suffix_ar_mask = make_suffix_ar_mask(2, pattern=pattern)
-        full_mask = make_attn_mask(
-            jnp.concatenate([prefix_mask, suffix_mask], axis=1),
-            jnp.concatenate([prefix_ar_mask, suffix_ar_mask]),
-        )
-        expected = np.ones((7, 7), dtype=bool)
-        expected[:3, 3:] = False  # Prefix queries cannot read actions.
-        expected[2, :] = expected[:, 2] = False  # Padded prompt token.
-        if pattern == "arm_to_hand":
-            expected[3:5, 5:] = False
-        np.testing.assert_array_equal(full_mask[0], expected)
-        suffix_only = make_attn_mask(suffix_mask, suffix_ar_mask)
-        kv_mask = jnp.concatenate(
-            [
-                jnp.repeat(prefix_mask[:, None, :], suffix_mask.shape[1], axis=1),
-                suffix_only,
-            ],
-            axis=-1,
-        )
-        np.testing.assert_array_equal(full_mask[:, -4:], kv_mask)
+    suffix_ar_mask = make_suffix_ar_mask(2)
+    full_mask = make_attn_mask(
+        jnp.concatenate([prefix_mask, suffix_mask], axis=1),
+        jnp.concatenate([prefix_ar_mask, suffix_ar_mask]),
+    )
+    expected = np.ones((7, 7), dtype=bool)
+    expected[:3, 3:] = False  # Prefix queries cannot read actions.
+    expected[2, :] = expected[:, 2] = False  # Padded prompt token.
+    expected[3:5, 5:] = False
+    np.testing.assert_array_equal(full_mask[0], expected)
+    suffix_only = make_attn_mask(suffix_mask, suffix_ar_mask)
+    kv_mask = jnp.concatenate(
+        [
+            jnp.repeat(prefix_mask[:, None, :], suffix_mask.shape[1], axis=1),
+            suffix_only,
+        ],
+        axis=-1,
+    )
+    np.testing.assert_array_equal(full_mask[:, -4:], kv_mask)
 
     # The revised RoPE places arm_t and hand_t at the same position, while a
     # conventional concatenated position sequence would shift hand by H.
@@ -73,10 +60,9 @@ def test_suffix_attention_pattern_visibility_and_kv_cache_parity():
     np.testing.assert_array_equal(positions, np.asarray([[0, 1, 1, 2, 3, 2, 3]]))
 
 
-@pytest.mark.parametrize("pattern", ["arm_to_hand", "bidirectional"])
-def test_one_step_full_forward_matches_kv_cache_forward(pattern):
+def test_one_step_full_forward_matches_kv_cache_forward():
     """The sampling cache must use the same masks, positions, and parameters."""
-    config = _config(suffix_attention_pattern=pattern)
+    config = _config()
     model = config.create(jax.random.key(0))
     # The fresh expert initializes its attention gate to zero. Open the gate
     # so a mask or position error can change the suffix used in this check.

@@ -6,8 +6,6 @@ tokens use independent input/output projections while sharing the same action
 expert.  The two streams are laid out as ``[arm_0..arm_H, hand_0..hand_H]``.
 """
 
-from typing import Literal
-
 import einops
 import flax.nnx as nnx
 import flax.nnx.bridge as nnx_bridge
@@ -23,31 +21,12 @@ from openpi.models.pi0 import posemb_sincos
 import openpi.models.siglip as _siglip
 from openpi.shared import array_typing as at
 
-SuffixAttentionPattern = Literal["arm_to_hand", "bidirectional"]
 
-
-def make_suffix_ar_mask(
-    action_horizon: int,
-    *,
-    pattern: SuffixAttentionPattern,
-) -> jnp.ndarray:
-    """Return the autoregressive block pattern for the two action streams.
-
-    ``arm_to_hand`` gives arm tokens their own causal block and places hand
-    tokens in the following block, so hand queries can see arm keys.  The
-    ``bidirectional`` variant puts all action tokens in one block and is useful
-    for the attention ablation while keeping exactly the same parameters and
-    token layout.
-    """
+def make_suffix_ar_mask(action_horizon: int) -> jnp.ndarray:
+    """Put arm and hand in successive blocks so only hand queries can read both."""
     if action_horizon <= 0:
         raise ValueError(f"action_horizon must be positive, got {action_horizon}")
-    if pattern == "arm_to_hand":
-        action_mask = ([True] + [False] * (action_horizon - 1)) * 2
-    elif pattern == "bidirectional":
-        action_mask = [True] + [False] * (2 * action_horizon - 1)
-    else:
-        raise ValueError(f"Unknown suffix attention pattern: {pattern!r}")
-    return jnp.asarray(action_mask, dtype=jnp.bool_)
+    return jnp.asarray(([True] + [False] * (action_horizon - 1)) * 2, dtype=jnp.bool_)
 
 
 class Pi0_sep_v1(_model.BaseModel):  # noqa: N801 - checkpoint/config API name.
@@ -60,7 +39,6 @@ class Pi0_sep_v1(_model.BaseModel):  # noqa: N801 - checkpoint/config API name.
         super().__init__(config.action_dim, config.action_horizon, config.max_token_len)
         if not config.pi05:
             raise ValueError("Pi0_sep_v1 requires a Pi0.5 config")
-        self.suffix_attention_pattern = config.suffix_attention_pattern
         self.arm_indices = tuple(config.arm_indices)
         self.hand_indices = tuple(config.hand_indices)
 
@@ -194,10 +172,7 @@ class Pi0_sep_v1(_model.BaseModel):  # noqa: N801 - checkpoint/config API name.
         time_emb = self.time_mlp_out(time_emb)
         time_emb = nnx.swish(time_emb)
         input_mask = jnp.ones(action_tokens.shape[:2], dtype=jnp.bool_)
-        suffix_ar_mask = make_suffix_ar_mask(
-            self.action_horizon,
-            pattern=self.suffix_attention_pattern,
-        )
+        suffix_ar_mask = make_suffix_ar_mask(self.action_horizon)
         return action_tokens, input_mask, suffix_ar_mask, time_emb
 
     def _flow_outputs(self, suffix_out):

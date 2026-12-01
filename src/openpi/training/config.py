@@ -1316,7 +1316,7 @@ _CONFIGS.extend(
 )
 
 # DAM uses the same datasets, model shapes, and initialization checkpoint as
-# their Pi0.5 baselines. The attention ablation changes only suffix visibility.
+# their Pi0.5 baselines.
 for _base_name in ("pi05_a2d_10411", "pi05_franka_arrange_flowers"):
     _base = next(config for config in _CONFIGS if config.name == _base_name)
     _dam = dataclasses.replace(
@@ -1327,11 +1327,6 @@ for _base_name in ("pi05_a2d_10411", "pi05_franka_arrange_flowers"):
     _CONFIGS.extend(
         [
             _dam,
-            dataclasses.replace(
-                _dam,
-                name=f"{_dam.name}_attn_bidirectional",
-                model=dataclasses.replace(_dam.model, suffix_attention_pattern="bidirectional"),
-            ),
             dataclasses.replace(
                 _dam,
                 name=_dam.name.replace("pisepv1_", "pisepv1_distill_", 1),

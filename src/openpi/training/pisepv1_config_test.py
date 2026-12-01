@@ -15,16 +15,13 @@ from scripts import train_pytorch
 def test_pisep_templates_share_base_norm_and_derive_action_positions(dataset, arm_dims, hand_dims):
     base = config.get_config(f"pi05_{dataset}")
     main = config.get_config(f"pisepv1_{dataset}")
-    ablation = config.get_config(f"pisepv1_{dataset}_attn_bidirectional")
 
     assert isinstance(main.model, pi0_config.Pi05SEPV1Config)
-    assert main.data == ablation.data == base.data
-    assert main.weight_loader == ablation.weight_loader == base.weight_loader
+    assert main.data == base.data
+    assert main.weight_loader == base.weight_loader
     assert main.data.norm_asset_id(main.model) == base.data.norm_asset_id(base.model)
     assert main.model.arm_indices == tuple(range(arm_dims))
     assert main.model.hand_indices == tuple(range(arm_dims, arm_dims + hand_dims))
-    assert main.model.suffix_attention_pattern == "arm_to_hand"
-    assert ablation.model == dataclasses.replace(main.model, suffix_attention_pattern="bidirectional")
 
 
 def test_pisep_uses_repacked_model_positions_after_a2d_override():
