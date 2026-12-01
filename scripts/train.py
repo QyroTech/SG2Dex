@@ -10,18 +10,19 @@ from flax.training import common_utils
 import flax.traverse_util as traverse_util
 import jax
 import jax.experimental
+from jax.experimental import checkify
 import jax.numpy as jnp
 import numpy as np
 import optax
 import tqdm_loggable.auto as tqdm
 import wandb
 
-import openpi.models.model as _model
 import openpi.shared.array_typing as at
 import openpi.shared.nnx_utils as nnx_utils
 import openpi.training.checkpoints as _checkpoints
 import openpi.training.config as _config
 import openpi.training.data_loader as _data_loader
+import openpi.training.distillation as _distillation
 import openpi.training.optimizer as _optimizer
 import openpi.training.sharding as sharding
 import openpi.training.utils as training_utils
@@ -138,24 +139,40 @@ def train_step(
     config: _config.TrainConfig,
     rng: at.KeyArrayLike,
     state: training_utils.TrainState,
-    batch: tuple[_model.Observation, _model.Actions],
+    batch: _data_loader.TrainingBatch,
+    *,
+    distill_enabled: bool = True,
 ) -> tuple[training_utils.TrainState, dict[str, at.Array]]:
     model = nnx.merge(state.model_def, state.params)
     model.train()
 
-    @at.typecheck
-    def loss_fn(
-        model: _model.BaseModel, rng: at.KeyArrayLike, observation: _model.Observation, actions: _model.Actions
-    ):
-        chunked_loss = model.compute_loss(rng, observation, actions, train=True)
-        return jnp.mean(chunked_loss)
-
     train_rng = jax.random.fold_in(rng, state.step)
-    observation, actions = batch
+    observation, actions = batch[:2]
+    distiller = None if config.distillation is None else _distillation.Distiller(config.distillation)
+    if (len(batch) == 3) != (distiller is not None):
+        raise ValueError("SRD requires a batch containing aligned teacher features")
+
+    def loss_fn(model):
+        flow_loss = jnp.mean(model.compute_loss(train_rng, observation, actions, train=True))
+        if distiller is None:
+            return flow_loss, {}
+        if not distill_enabled:
+            return flow_loss, distiller.inactive_metrics(flow_loss)
+        # Both paths start from the same observation. Only compute_loss applies
+        # training augmentation. The offline teacher saw the clean prefix.
+        student = model.extract_prefix_features(observation, feature_layers=config.distillation.feature_layers)
+        return distiller.compute(
+            flow_loss=flow_loss,
+            student_features=student,
+            teacher_features=batch[2],
+            prefix_log_gain=(
+                model.prefix_log_gain.value if config.distillation.alignment_mode == "learned_rms" else None
+            ),
+        )
 
     # Filter out frozen params.
     diff_state = nnx.DiffState(0, config.trainable_filter)
-    loss, grads = nnx.value_and_grad(loss_fn, argnums=diff_state)(model, train_rng, observation, actions)
+    (loss, loss_info), grads = nnx.value_and_grad(loss_fn, argnums=diff_state, has_aux=True)(model)
 
     params = state.params.filter(config.trainable_filter)
     updates, new_opt_state = state.tx.update(grads, state.opt_state, params)
@@ -184,7 +201,8 @@ def train_step(
         ),
     )
     info = {
-        "loss": loss,
+        "loss": loss_info.get("flow_loss", loss),
+        **loss_info,
         "grad_norm": optax.global_norm(grads),
         "param_norm": optax.global_norm(kernel_params),
     }
@@ -240,12 +258,23 @@ def main(config: _config.TrainConfig):
     if resuming:
         train_state = _checkpoints.restore_state(checkpoint_manager, train_state, data_loader)
 
-    ptrain_step = jax.jit(
-        functools.partial(train_step, config),
-        in_shardings=(replicated_sharding, train_state_sharding, data_sharding),
-        out_shardings=(train_state_sharding, replicated_sharding),
-        donate_argnums=(1,),
-    )
+    # Choose the schedule on the host. An inactive step compiles a flow-only
+    # graph and never executes the extra clean prefix forward/backward.
+    step_functions = {}
+    for enabled in (False, True) if config.distillation is not None else (False,):
+        step_fn = functools.partial(train_step, config, distill_enabled=enabled)
+        output_sharding = (train_state_sharding, replicated_sharding)
+        if enabled:
+            # Return device validation errors to the host after all replicas
+            # have finished. Raising inside a callback can strand peer devices.
+            step_fn = checkify.checkify(step_fn)
+            output_sharding = (replicated_sharding, output_sharding)
+        step_functions[enabled] = jax.jit(
+            step_fn,
+            in_shardings=(replicated_sharding, train_state_sharding, data_sharding),
+            out_shardings=output_sharding,
+            donate_argnums=(1,),
+        )
 
     start_step = int(train_state.step)
     pbar = tqdm.tqdm(
@@ -257,13 +286,19 @@ def main(config: _config.TrainConfig):
 
     infos = []
     for step in pbar:
+        enabled = config.distillation is not None and config.distillation.is_active(step)
         with sharding.set_mesh(mesh):
-            train_state, info = ptrain_step(train_rng, train_state, batch)
+            result = step_functions[enabled](train_rng, train_state, batch)
+        if enabled:
+            error, result = result
+            error.throw()
+        train_state, info = result
         infos.append(info)
         if step % config.log_interval == 0:
             stacked_infos = common_utils.stack_forest(infos)
             reduced_info = jax.device_get(jax.tree.map(jnp.mean, stacked_infos))
-            info_str = ", ".join(f"{k}={v:.4f}" for k, v in reduced_info.items())
+            precision = ".6g" if config.distillation is not None else ".4f"
+            info_str = ", ".join(f"{k}={v:{precision}}" for k, v in reduced_info.items())
             pbar.write(f"Step {step}: {info_str}")
             wandb.log(reduced_info, step=step)
             infos = []

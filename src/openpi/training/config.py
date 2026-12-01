@@ -24,6 +24,7 @@ import openpi.policies.franka_leaphand_policy as franka_leaphand_policy
 import openpi.policies.libero_policy as libero_policy
 import openpi.shared.download as _download
 import openpi.shared.normalize as _normalize
+import openpi.training.distillation as _distillation
 import openpi.training.droid_rlds_dataset as droid_rlds_dataset
 import openpi.training.misc.polaris_config as polaris_config
 import openpi.training.misc.roboarena_config as roboarena_config
@@ -750,6 +751,7 @@ class TrainConfig:
 
     # A weight loader can optionally load (possibly partial) weights from disk after the model is initialized.
     weight_loader: weight_loaders.WeightLoader = dataclasses.field(default_factory=weight_loaders.NoOpWeightLoader)
+    distillation: _distillation.DistillationConfig | None = None
 
     # Optional path to a PyTorch checkpoint to load weights from.
     pytorch_weight_path: str | None = None
@@ -826,6 +828,8 @@ class TrainConfig:
     def __post_init__(self) -> None:
         if self.resume and self.overwrite:
             raise ValueError("Cannot resume and overwrite at the same time.")
+        if isinstance(self.model, pi0_config.Pi05SEPV1DisV1Config) != (self.distillation is not None):
+            raise ValueError("PiSepV1DistillV1 and a distillation configuration must be selected together")
         if isinstance(self.model, pi0_config.Pi05SEPV1Config):
             if not isinstance(self.data, LeRobotA2DDataConfig | LeRobotFrankaLeapDataConfig):
                 raise ValueError("PiSepV1 requires an A2D or Franka + LEAP DataConfig to define its action layout")
@@ -1327,6 +1331,14 @@ for _base_name in ("pi05_a2d_10411", "pi05_franka_arrange_flowers"):
                 _dam,
                 name=f"{_dam.name}_attn_bidirectional",
                 model=dataclasses.replace(_dam.model, suffix_attention_pattern="bidirectional"),
+            ),
+            dataclasses.replace(
+                _dam,
+                name=_dam.name.replace("pisepv1_", "pisepv1_distill_", 1),
+                model=pi0_config.Pi05SEPV1DisV1Config(
+                    action_dim=_dam.model.action_dim, action_horizon=_dam.model.action_horizon
+                ),
+                distillation=_distillation.DistillationConfig(),
             ),
         ]
     )

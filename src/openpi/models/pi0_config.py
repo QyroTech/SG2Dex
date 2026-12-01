@@ -15,6 +15,7 @@ import openpi.shared.nnx_utils as nnx_utils
 if TYPE_CHECKING:
     from openpi.models.pi0 import Pi0
     from openpi.models.pi0_sep_v1 import Pi0_sep_v1
+    from openpi.models.pi0_sep_v1_dis_v1 import PiSepV1DistillV1
 
 
 @dataclasses.dataclass(frozen=True)
@@ -184,3 +185,21 @@ class Pi05SEPV1Config(Pi0Config):
     @override
     def load_pytorch(self, train_config, weight_path: str):
         raise NotImplementedError("Pi05SEPV1 does not support loading PyTorch checkpoints")
+
+
+@dataclasses.dataclass(frozen=True)
+class Pi05SEPV1DisV1Config(Pi05SEPV1Config):
+    """PiSepV1 student with a clean prefix feature extraction API.
+
+    The distillation student deliberately inherits the PiSepV1 action model
+    contract.  Its only extra trainable state is the zero-initialized prefix
+    alignment gain used by the distillation loss; regular flow training and
+    action sampling continue to use the same action projections and attention
+    topology as :class:`Pi05SEPV1Config`.
+    """
+
+    @override
+    def create(self, rng: at.KeyArrayLike) -> "PiSepV1DistillV1":
+        from openpi.models.pi0_sep_v1_dis_v1 import PiSepV1DistillV1
+
+        return PiSepV1DistillV1(self, rngs=nnx.Rngs(rng))

@@ -53,6 +53,8 @@ def make_suffix_ar_mask(
 class Pi0_sep_v1(_model.BaseModel):  # noqa: N801 - checkpoint/config API name.
     """Pi0.5 with independent arm and hand action projections."""
 
+    _llm_class = _gemma.Module
+
     def __init__(self, config: pi0_config.Pi05SEPV1Config, rngs: nnx.Rngs):
         config.validate_action_indices()
         super().__init__(config.action_dim, config.action_horizon, config.max_token_len)
@@ -67,7 +69,7 @@ class Pi0_sep_v1(_model.BaseModel):  # noqa: N801 - checkpoint/config API name.
 
         # TODO: rewrite gemma in NNX. For now, use bridge as upstream Pi0 does.
         llm = nnx_bridge.ToNNX(
-            _gemma.Module(
+            self._llm_class(
                 configs=[paligemma_config, action_expert_config],
                 embed_dtype=config.dtype,
                 adarms=True,

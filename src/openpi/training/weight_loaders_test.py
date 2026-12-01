@@ -40,6 +40,18 @@ def _flat(tree):
     return weight_loaders.flax.traverse_util.flatten_dict(tree, sep="/")
 
 
+@pytest.mark.parametrize("previous_gain", [False, True])
+def test_srd_gain_is_initialized_from_target_or_restored(monkeypatch, tmp_path, previous_gain):
+    source = _sep_tree()
+    target = {**_sep_tree(), "prefix_log_gain": np.zeros((2, 4), dtype=np.float32)}
+    if previous_gain:
+        source["prefix_log_gain"] = np.ones((2, 4), dtype=np.float32)
+    monkeypatch.setattr(weight_loaders._model, "restore_params", lambda *args, **kwargs: source)  # noqa: SLF001
+    loaded = weight_loaders.CheckpointWeightLoader(str(tmp_path)).load(target)
+    np.testing.assert_array_equal(loaded["prefix_log_gain"], source.get("prefix_log_gain", target["prefix_log_gain"]))
+    assert set(_flat(loaded)) == set(_flat(target))
+
+
 def test_ordinary_checkpoint_is_duplicated_into_independent_sep_projections():
     source = _ordinary_tree(dtype=np.float32)
     target = _sep_tree(dtype=np.float16)

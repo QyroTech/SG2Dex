@@ -2,6 +2,9 @@
 
 openpi holds open-source models and packages for robotics, published by the [Physical Intelligence team](https://www.physicalintelligence.company/).
 
+For SG2Dex on A2D and Franka + LEAP, see the [robot data contracts](docs/robot_profiles.md),
+[PiSepV1 and DAM](docs/pisepv1.md), and [SRD prefix distillation](docs/prefix_distillation.md).
+
 Currently, this repo contains three types of models:
 - the [π₀ model](https://www.physicalintelligence.company/blog/pi0), a flow-based vision-language-action model (VLA).
 - the [π₀-FAST model](https://www.physicalintelligence.company/research/fast), an autoregressive VLA, based on the FAST action tokenizer.

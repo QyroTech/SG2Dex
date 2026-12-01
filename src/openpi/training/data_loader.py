@@ -16,6 +16,11 @@ import openpi.training.config as _config
 from openpi.training.droid_rlds_dataset import DroidRldsDataset
 import openpi.transforms as _transforms
 
+if typing.TYPE_CHECKING:
+    from openpi.training.prefix_sidecar import PrefixSidecar
+
+TrainingBatch = tuple[_model.Observation, _model.Actions] | tuple[_model.Observation, _model.Actions, dict]
+
 T_co = TypeVar("T_co", covariant=True)
 
 
@@ -51,12 +56,23 @@ class DataLoader(Protocol[T_co]):
 
 
 class TransformedDataset(Dataset[T_co]):
-    def __init__(self, dataset: Dataset, transforms: Sequence[_transforms.DataTransformFn]):
+    def __init__(
+        self,
+        dataset: Dataset,
+        transforms: Sequence[_transforms.DataTransformFn],
+        *,
+        sidecar: "PrefixSidecar | None" = None,
+    ):
         self._dataset = dataset
         self._transform = _transforms.compose(transforms)
+        self._sidecar = sidecar
 
     def __getitem__(self, index: SupportsIndex) -> T_co:
-        return self._transform(self._dataset[index])
+        sample = self._dataset[index]
+        if self._sidecar is None:
+            return self._transform(sample)
+        teacher = self._sidecar.get_aligned(sample)
+        return {**self._transform(sample), "teacher_features": teacher}
 
     def __len__(self) -> int:
         return len(self._dataset)
@@ -169,7 +185,13 @@ def create_rlds_dataset(
     )
 
 
-def transform_dataset(dataset: Dataset, data_config: _config.DataConfig, *, skip_norm_stats: bool = False) -> Dataset:
+def transform_dataset(
+    dataset: Dataset,
+    data_config: _config.DataConfig,
+    *,
+    skip_norm_stats: bool = False,
+    sidecar: "PrefixSidecar | None" = None,
+) -> Dataset:
     """Transform the dataset by applying the data transforms."""
     norm_stats = {}
     if data_config.repo_id != "fake" and not skip_norm_stats:
@@ -188,6 +210,7 @@ def transform_dataset(dataset: Dataset, data_config: _config.DataConfig, *, skip
             _transforms.Normalize(norm_stats, use_quantiles=data_config.use_quantile_norm),
             *data_config.model_transforms.inputs,
         ],
+        sidecar=sidecar,
     )
 
 
@@ -228,7 +251,7 @@ def create_data_loader(
     num_batches: int | None = None,
     skip_norm_stats: bool = False,
     framework: Literal["jax", "pytorch"] = "jax",
-) -> DataLoader[tuple[_model.Observation, _model.Actions]]:
+) -> DataLoader[TrainingBatch]:
     """Create a data loader for training.
 
     Args:
@@ -242,6 +265,22 @@ def create_data_loader(
     data_config = config.data.create(config.assets_dirs, config.model)
     logging.info(f"data_config: {data_config}")
 
+    sidecar = None
+    if config.distillation is not None:
+        from openpi.training.prefix_sidecar import PrefixSidecar
+
+        if framework != "jax" or data_config.rlds_data_dir is not None:
+            raise ValueError("SRD requires the JAX trainer with the torch/LeRobot loader")
+        if not config.distillation.sidecar_dir:
+            raise ValueError("SRD training requires --distillation.sidecar-dir")
+        sidecar = PrefixSidecar(
+            config.distillation.sidecar_dir,
+            feature_layers=config.distillation.feature_layers,
+            repo_id=data_config.repo_id,
+            norm_stats_sha256=(
+                data_config.norm_manifest["norm_stats"]["sha256"] if data_config.norm_manifest is not None else None
+            ),
+        )
     if data_config.rlds_data_dir is not None:
         return create_rlds_data_loader(
             data_config,
@@ -263,6 +302,7 @@ def create_data_loader(
         num_batches=num_batches,
         num_workers=config.num_workers,
         seed=config.seed,
+        sidecar=sidecar,
         skip_norm_stats=skip_norm_stats,
         framework=framework,
     )
@@ -281,7 +321,8 @@ def create_torch_data_loader(
     num_workers: int = 0,
     seed: int = 0,
     framework: str = "jax",
-) -> DataLoader[tuple[_model.Observation, _model.Actions]]:
+    sidecar: "PrefixSidecar | None" = None,
+) -> DataLoader[TrainingBatch]:
     """Create a data loader for training.
 
     Args:
@@ -300,7 +341,9 @@ def create_torch_data_loader(
         seed: The seed to use for shuffling the data.
     """
     dataset = create_torch_dataset(data_config, action_horizon, model_config)
-    dataset = transform_dataset(dataset, data_config, skip_norm_stats=skip_norm_stats)
+    if sidecar is not None and len(sidecar) < len(dataset):
+        raise ValueError(f"SRD sidecar contains {len(sidecar)} rows for a training dataset with {len(dataset)} frames")
+    dataset = transform_dataset(dataset, data_config, skip_norm_stats=skip_norm_stats, sidecar=sidecar)
 
     # Use TorchDataLoader for both frameworks
     # For PyTorch DDP, create DistributedSampler and divide batch size by world size
@@ -541,4 +584,8 @@ class DataLoaderImpl(DataLoader):
 
     def __iter__(self):
         for batch in self._data_loader:
-            yield _model.Observation.from_dict(batch), batch["actions"]
+            observation = _model.Observation.from_dict(batch)
+            if "teacher_features" in batch:
+                yield observation, batch["actions"], batch["teacher_features"]
+            else:
+                yield observation, batch["actions"]

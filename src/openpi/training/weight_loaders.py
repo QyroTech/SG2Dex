@@ -238,8 +238,9 @@ class CheckpointWeightLoader(WeightLoader):
         # We are loading np.ndarray and relying on the training code to properly convert and shard the params.
         loaded_params = _model.restore_params(download.maybe_download(self.params_path), restore_type=np.ndarray)
         loaded_params = _duplicate_pi05_action_projections_for_sep(loaded_params, params)
-        # Add all missing LoRA weights.
-        return _merge_params(loaded_params, params, missing_regex=".*lora.*")
+        # A PiSep checkpoint has no SRD alignment gain. Keep the student's
+        # zero initialization for this leaf, and restore it on SRD-to-SRD loads.
+        return _merge_params(loaded_params, params, missing_regex=r".*lora.*|prefix_log_gain")
 
 
 @dataclasses.dataclass(frozen=True)
