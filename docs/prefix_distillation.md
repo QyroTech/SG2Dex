@@ -30,19 +30,20 @@ and the corresponding student config. See [PiSepV1](pisepv1.md) and the
 
 ## Cache and train
 
-For A2D, set `HF_LEROBOT_HOME` to the directory containing `task_8647`.
-For Franka use the directory containing `flower_v9_c`. Point `NORM_ROOT`
+Set `DATA_ROOT` to the parent of `10411/task_8647/` and `flower_v9_c/`.
+For Franka, use `HF_LEROBOT_HOME="$DATA_ROOT"` with the Franka teacher and
+student configs listed above. Point `NORM_ROOT`
 at the existing norm bundles and set `NORM_ID` to the matching asset ID.
 Use a separate sidecar directory per dataset.
 
 ```bash
-HF_LEROBOT_HOME="$DATA_ROOT" uv run python -m scripts.cache_pi05_prefix_hidden_states \
+HF_LEROBOT_HOME="$DATA_ROOT/10411" uv run python -m scripts.cache_pi05_prefix_hidden_states \
   --config-name pi05_a2d_10411 --teacher-params-path "$PI05_PARAMS" \
   --norm-assets-dir "$NORM_ROOT" --norm-asset-id "$NORM_ID" \
   --feature-layers 3 --output-dtype bfloat16 --storage-format memmap \
   --sidecar-dir "$SIDECAR"
 
-HF_LEROBOT_HOME="$DATA_ROOT" uv run python -m scripts.train pisepv1_distill_a2d_10411 \
+HF_LEROBOT_HOME="$DATA_ROOT/10411" uv run python -m scripts.train pisepv1_distill_a2d_10411 \
   --exp-name srd-a2d --weight-loader.params-path "$PISEP_PARAMS" \
   --checkpoint-base-dir "$CHECKPOINT_ROOT" \
   --data.assets.assets-dir "$NORM_ROOT" --data.assets.asset-id "$NORM_ID" \

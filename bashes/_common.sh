@@ -5,20 +5,13 @@ set -euo pipefail
 SG2DEX_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SG2DEX_ROOT"
 
-if [[ -z "${PYTHON:-}" ]]; then
-    if [[ -x "$SG2DEX_ROOT/.venv/bin/python" ]]; then
-        PYTHON="$SG2DEX_ROOT/.venv/bin/python"
-    elif [[ -x "$SG2DEX_ROOT/../dexpi/.venv/bin/python" ]]; then
-        PYTHON="$SG2DEX_ROOT/../dexpi/.venv/bin/python"
-    else
-        echo "No Python environment found. Run GIT_LFS_SKIP_SMUDGE=1 uv sync --frozen in $SG2DEX_ROOT, or set PYTHON." >&2
-        exit 1
-    fi
-fi
-command -v "$PYTHON" >/dev/null || { echo "Python executable not found: $PYTHON" >&2; exit 1; }
+PYTHON="${PYTHON:-$SG2DEX_ROOT/.venv/bin/python}"
+command -v "$PYTHON" >/dev/null || {
+    echo "Python executable not found: $PYTHON. Run GIT_LFS_SKIP_SMUDGE=1 uv sync --frozen or set PYTHON." >&2
+    exit 1
+}
 
-# Reusing dexpi's dependencies is safe only when both editable packages resolve
-# to this checkout. The repository root also makes scripts.* importable.
+# Import openpi, openpi_client and scripts from this checkout.
 export PYTHONPATH="$SG2DEX_ROOT/src:$SG2DEX_ROOT/packages/openpi-client/src:$SG2DEX_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 echo "Python: $PYTHON"
 echo "Source: $SG2DEX_ROOT"

@@ -8,8 +8,8 @@ transforms; there is no `--data.profile` switch.
 
 ## Shape contract
 
-Let `H` be `model.action_horizon`, `D` be `model.action_dim` (the stage-one
-Pi0.5 configs use `D=32`), and `B` be the batch size.
+Let `H` be `model.action_horizon`, `D` be `model.action_dim` (32 for the
+π0.5 configs), and `B` be the batch size.
 
 | stage | A2D | Franka + LEAP |
 | --- | --- | --- |
@@ -25,8 +25,7 @@ On output, standard policy loading first unnormalizes and then applies the
 profile output transform. A2D removes padding and applies the inverse of the
 configured action gather, so a non-identity index order is restored to the raw
 robot order. Franka + LEAP removes padding and returns the physical `(6 arm,
-16 hand)` order. The profile tests use unique values in every dimension to
-verify this round trip.
+16 hand)` order.
 
 ## Prompt behavior
 
@@ -47,34 +46,31 @@ directory lookup is involved.
 
 ## Commands
 
-Use the registered profile config with an existing LeRobot dataset and a norm
-bundle. Both robots support shared, validated norm assets and parameter overrides
-in `scripts.compute_norm_stats`; see [norm_assets.md](norm_assets.md).
-For a single-card smoke run:
+Set `DATA_ROOT` to the parent of `10411/task_8647/` and `flower_v9_c/`.
+For a one-step A2D run, point `NORM_ROOT` at the directory containing the
+bundle named by `NORM_ID`. See [shared normalization bundles](norm_assets.md)
+for the computation command.
 
 ```bash
-python -m scripts.train pi05_a2d --data.repo-id <lerobot-repo> \
-  --data.assets.assets-dir <assets-root> --exp-name stage1-smoke \
-  --batch-size 1 --num-train-steps 1 --no-wandb-enabled
+HF_LEROBOT_HOME="$DATA_ROOT/10411" uv run python -m scripts.train pi05_a2d_10411 \
+  --data.assets.assets-dir "$NORM_ROOT" --data.assets.asset-id "$NORM_ID" \
+  --exp-name a2d-smoke --batch-size 1 --num-train-steps 1 --no-wandb-enabled
 ```
 
-For a dataset that does not provide a prompt, set the fallback directly:
-
-```bash
-python -m scripts.train pi05_a2d --data.repo-id <lerobot-repo> \
-  --data.default-prompt "pick up the object" --exp-name <run-name> --batch-size 1
-```
-
-For Franka + LEAP use `pi05_franka_leaphand` (`pi05_franka_leap` is an alias).
+For Franka, use `pi05_franka_arrange_flowers`, `HF_LEROBOT_HOME="$DATA_ROOT"`
+and the corresponding Franka norm bundle. Both trainers accept
+`--data.default-prompt "pick up the object"` as a fallback for missing prompts.
 
 ## Open-loop evaluation
 
+Set `CHECKPOINT_STEP` to the saved step directory and `NORM_ID` to the
+asset ID used during training.
+
 ```bash
-python -m scripts.open_loop_eval pi05_a2d \
-  --repo-id <lerobot-repo> --checkpoint-dir <checkpoint-step-dir> \
-  --default-prompt "pick up the object" --episodes 0,1 \
+HF_LEROBOT_HOME="$DATA_ROOT/10411" uv run python -m scripts.open_loop_eval pi05_a2d_10411 \
+  --checkpoint-dir "$CHECKPOINT_STEP" --asset-id "$NORM_ID" --episodes 0,1 \
   --seed 0 --diffusion-steps 10 --stride 1 \
-  --max-frames-per-episode 100 --output <metrics.json>
+  --max-frames-per-episode 100 --output metrics.json
 ```
 
 The checkpoint directory contains `params/`,
@@ -98,6 +94,3 @@ action units. A2D groups follow the restored raw action order; Franka groups use
 the policy module's arm/hand dimensions. Output includes config, checkpoint,
 dataset, norm source, seed, solver steps, frame controls, groups, and sample count.
 These are open-loop action errors; they do not measure closed-loop success.
-
-Internal closeout checks and remaining runtime validation are recorded in
-`docs/stage1_validation.md`.

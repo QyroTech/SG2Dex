@@ -1,12 +1,13 @@
 # Dataset training launchers
 
-From SG2Dex, pass the LeRobot dataset root on the command line and run one of:
+Set `DATA_ROOT` to the directory containing `10411/task_8647/` and
+`flower_v9_c/`. From SG2Dex, run the launcher for your dataset.
 
 ```bash
-HF_LEROBOT_HOME=/mnt/pfs/caimuhe/opensource_data_sg2dex/10411 \
+HF_LEROBOT_HOME="$DATA_ROOT/10411" \
   bash bashes/train_a2d_10411.sh
 
-HF_LEROBOT_HOME=/mnt/pfs/caimuhe/opensource_data_sg2dex \
+HF_LEROBOT_HOME="$DATA_ROOT" \
   bash bashes/train_franka_arrange_flowers.sh
 ```
 
@@ -27,9 +28,7 @@ No data conversion is performed.
 
 Model and training settings are inherited from the existing Pi0.5 robot
 templates: action dimension 32, horizon 50, batch size 1, 30,000 steps, 2 data
-workers, FSDP 1, seed 42, and the public `pi05_base` checkpoint. The older
-research scripts' 8-GPU, batch-128, custom step counts and DROID initialization
-are not copied. The concrete configs only change the dataset contract.
+workers, FSDP 1, seed 42, and the public `pi05_base` checkpoint.
 
 Norm bundles (`norm_stats.json` plus `manifest.json`) default to
 `assets/norms/<profile>/<repo-id>/<layout-fingerprint>/`, shared across configs
@@ -39,32 +38,19 @@ and experiments with the same normalized layout. Checkpoints are saved under
 
 ## Python environment
 
-A separate environment is recommended for reproducibility, but it is not
-required to use the existing dependencies. The launchers select Python in this
-order: explicit `PYTHON`, SG2Dex's `.venv/bin/python`, then the sibling
-`dexpi/.venv/bin/python`. They prepend SG2Dex's `src`, client package, and repo
-root to `PYTHONPATH` so both `openpi` and `openpi_client` come from this checkout.
-Simply activating the old environment without setting these paths would keep
-its editable installs pointing to dexpi.
-
-To build an independent environment from the checked-in lockfile:
+The launchers use `.venv/bin/python` from this checkout by default. Install the
+locked dependencies from the repository root with
 
 ```bash
 GIT_LFS_SKIP_SMUDGE=1 uv sync --frozen
 ```
 
-To explicitly reuse the research environment:
+To use an existing environment with the project dependencies, set `PYTHON`
+to its interpreter. Both launchers import SG2Dex from this checkout.
 
 ```bash
-PYTHON=../dexpi/.venv/bin/python bash bashes/train_franka_arrange_flowers.sh
-```
-
-This does not reinstall packages or repoint the research environment's editable
-installs. For an import check using the same selection as the launchers:
-
-```bash
-source bashes/_common.sh
-"$PYTHON" -c 'import openpi, openpi_client; print(openpi.__file__); print(openpi_client.__file__)'
+HF_LEROBOT_HOME="$DATA_ROOT" PYTHON=/path/to/venv/bin/python \
+  bash bashes/train_franka_arrange_flowers.sh
 ```
 
 ## Overrides
@@ -73,7 +59,7 @@ Set `HF_LEROBOT_HOME` inline for every launch, `EXP_NAME` for a new run, or
 `CUDA_VISIBLE_DEVICES` to choose GPUs. Training CLI arguments are passed through:
 
 ```bash
-HF_LEROBOT_HOME=/mnt/pfs/caimuhe/opensource_data_sg2dex \
+HF_LEROBOT_HOME="$DATA_ROOT" \
   EXP_NAME=flowers_smoke bash bashes/train_franka_arrange_flowers.sh \
   --num-train-steps 1 --no-wandb-enabled
 ```
@@ -84,7 +70,7 @@ in the registered config so norm and training use identical transforms. Use
 to both stages:
 
 ```bash
-NORM_ASSETS_DIR=/path/to/shared/norms NORM_ASSET_ID=a2d_10411_full \
+HF_LEROBOT_HOME="$DATA_ROOT/10411" NORM_ASSETS_DIR=/path/to/shared/norms NORM_ASSET_ID=a2d_10411_full \
   bash bashes/train_a2d_10411.sh
 ```
 
@@ -97,7 +83,8 @@ To load existing plain JSON or intentionally bypass bundle validation, skip
 the computation stage and pass the explicit training flag:
 
 ```bash
-SKIP_NORM_COMPUTE=1 NORM_ASSETS_DIR=/path/to/shared/norms NORM_ASSET_ID=old_bundle \
+HF_LEROBOT_HOME="$DATA_ROOT/10411" SKIP_NORM_COMPUTE=1 \
+  NORM_ASSETS_DIR=/path/to/shared/norms NORM_ASSET_ID=old_bundle \
   bash bashes/train_a2d_10411.sh --data.assets.skip-validation
 ```
 

@@ -7,18 +7,19 @@ provenance, array dimensions, and the SHA256 of the serialized stats.
 
 ## Compute once and reuse
 
-With a Python environment selected as in the launchers:
+For A2D 10411, set `DATA_ROOT` to the directory containing `10411/task_8647/`.
+Run both commands from the same checkout to compute and reuse the bundle.
 
 ```bash
 source bashes/_common.sh
 
-HF_LEROBOT_HOME=/mnt/pfs/caimuhe/opensource_data_sg2dex/10411 \
+HF_LEROBOT_HOME="$DATA_ROOT/10411" \
   "$PYTHON" -m scripts.compute_norm_stats pi05_a2d_10411 \
   --data.assets.assets-dir "$SG2DEX_ROOT/assets/norms" \
   --data.assets.asset-id a2d_10411_full \
   --batch-size 32 --num-workers 2 --skip-existing
 
-HF_LEROBOT_HOME=/mnt/pfs/caimuhe/opensource_data_sg2dex/10411 \
+HF_LEROBOT_HOME="$DATA_ROOT/10411" \
   "$PYTHON" -m scripts.train pi05_a2d_10411 --exp-name run1 \
   --data.assets.assets-dir "$SG2DEX_ROOT/assets/norms" \
   --data.assets.asset-id a2d_10411_full
@@ -50,8 +51,7 @@ directories; remote asset roots may be used for loading.
 LeRobot norm computation reads the proprioception/action rows and their action
 chunks without decoding camera videos. Tiny image placeholders keep the same
 profile transform path, while only transformed `state` and `actions` enter the
-statistics. This avoids allocating full-resolution multi-camera batches; tests
-cover both A2D and Franka transform equivalence.
+statistics. Both profiles use their training state and action transforms.
 
 The old CLI form `--config-name pi05_a2d_10411` remains accepted and can also be
 combined with nested overrides. Existing compatible bundles can be recomputed
@@ -96,7 +96,7 @@ JSON loading.
 To intentionally use an older/plain bundle or bypass compatibility checks:
 
 ```bash
-"$PYTHON" -m scripts.train pi05_a2d_10411 --exp-name manual_run \
+HF_LEROBOT_HOME="$DATA_ROOT/10411" "$PYTHON" -m scripts.train pi05_a2d_10411 --exp-name manual_run \
   --data.assets.assets-dir /path/to/norms --data.assets.asset-id old_bundle \
   --data.assets.skip-validation
 ```
@@ -108,9 +108,8 @@ defaults to false and logs an explicit warning. `--skip-existing` always validat
 strictly, even if the config has the bypass enabled; use the training command
 directly (or `SKIP_NORM_COMPUTE=1` with a bash launcher) to use such a bundle.
 
-The v3 layout schema generalizes the original dexpi A2D checker to both robots.
-It does not claim compatibility with dexpi's old v2 manifests. Recompute a v3
-bundle or explicitly opt out of validation when using older files.
+Both robots use the v3 layout schema. For an older manifest, recompute the
+bundle or use the explicit validation bypass.
 
 ## Checkpoints, serving, and evaluation
 
@@ -120,15 +119,16 @@ without consulting external training assets, then loads and validates that
 snapshot. Evaluation uses the same checkpoint stats for policy inputs, targets,
 and output unnormalization. No fallback to training-local norms occurs.
 
-Checkpoint CLI options for an explicit alias or bypass:
+Set `CHECKPOINT_STEP` to the saved step directory. Pass the same asset ID
+to evaluation and serving.
 
 ```bash
-"$PYTHON" -m scripts.open_loop_eval pi05_a2d_10411 \
-  --checkpoint-dir <checkpoint-step> --asset-id a2d_10411_full
+HF_LEROBOT_HOME="$DATA_ROOT/10411" "$PYTHON" -m scripts.open_loop_eval pi05_a2d_10411 \
+  --checkpoint-dir "$CHECKPOINT_STEP" --asset-id a2d_10411_full
 # Add --skip-norm-validation only when intentionally bypassing bundle checks.
 
 "$PYTHON" -m scripts.serve_policy policy:checkpoint \
-  --policy.config pi05_a2d_10411 --policy.dir <checkpoint-step> \
+  --policy.config pi05_a2d_10411 --policy.dir "$CHECKPOINT_STEP" \
   --policy.asset-id a2d_10411_full
 # Add --policy.skip-norm-validation for an explicit bypass.
 ```
@@ -137,27 +137,3 @@ When training loads with validation skipped, it saves the active JSON without
 claiming a validated manifest. Loading that checkpoint requires an explicit
 bypass too. Resume still obtains its norm from the current training data config;
 it does not automatically compare against or replace it with a checkpoint copy.
-
-## Internal verification
-
-The CPU regression run passed 86 tests across bundle validation, computation,
-robot configuration, checkpoint/policy loading, evaluation, both robot policy
-transforms, upstream Pi0 tests, and synthetic upstream data-loader tests. The
-real-dataset loader test was excluded. After adding two further reuse
-regressions, the computation and norm integration suites passed all 25 tests.
-The two real-profile video-bypass regressions bring the covered total to 90
-distinct checks. Ruff lint, formatting of the modified
-norm/config/checkpoint/policy/evaluation modules, shell syntax, and launcher
-command-flow checks passed. Existing JAX/Flax deprecation warnings remain.
-
-Full real-data norm generation was additionally run on the two
-`opensource_data_sg2dex` datasets with horizon 32, batch 128, six workers, and
-all frames. The resulting A2D and Franka `norm_stats.json` files were byte-for-byte
-identical to the corresponding dexpi artifacts. For each dataset, the first 100
-shuffled training batches were also compared field by field without loading a
-model. Franka matched exactly for every model input. A2D matched exactly for
-images, masks, normalized state, and action chunks; prompt tokens differ by
-design because SG2Dex preserves the LeRobot task prompt while dexpi forced its
-separate `tasks.json` mapping. Full model training could not run under the
-session's 15 GB host-memory limit because the 12 GB checkpoint is materialized
-on the host before device transfer.
