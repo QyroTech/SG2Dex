@@ -24,7 +24,7 @@ def _config() -> pi0_config.Pi05SEPV1Config:
 
 
 def test_suffix_attention_pattern():
-    np.testing.assert_array_equal(make_suffix_ar_mask(2), [True, False, True, False])
+    np.testing.assert_array_equal(make_suffix_ar_mask(2), [True, False, False, False])
 
 
 def test_suffix_attention_pattern_visibility_and_kv_cache_parity():
@@ -40,7 +40,6 @@ def test_suffix_attention_pattern_visibility_and_kv_cache_parity():
     expected = np.ones((7, 7), dtype=bool)
     expected[:3, 3:] = False  # Prefix queries cannot read actions.
     expected[2, :] = expected[:, 2] = False  # Padded prompt token.
-    expected[3:5, 5:] = False
     np.testing.assert_array_equal(full_mask[0], expected)
     suffix_only = make_attn_mask(suffix_mask, suffix_ar_mask)
     kv_mask = jnp.concatenate(

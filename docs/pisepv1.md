@@ -14,15 +14,20 @@ before the `H` hand tokens. Corresponding arm and hand timesteps share the
 same RoPE position, immediately after the valid prefix positions. Cached
 sampling uses the same suffix positions and visibility as training.
 
-Arm queries attend to the prefix and the arm stream. Hand queries attend to
-the prefix and both action streams. Prefix queries attend only to the prefix.
+On `ablation/dam-bidirectional`, arm and hand queries attend to the prefix
+and to every action token in both streams. Prefix queries attend only to the
+prefix. PiSepV1 and its SRD student use this mask in training and sampling.
+The `public-release` branch runs the asymmetric baseline.
 
-| Dataset | Training config |
+Use the experiment configs below to give the ablation its own checkpoint
+directory. The usual PiSepV1 names also run bidirectional attention on this
+branch. Use the training branch when serving or evaluating a checkpoint;
+the parameter shapes are identical for both attention patterns.
+
+| Dataset | Ablation training and evaluation config |
 | --- | --- |
-| A2D 10411 | `pisepv1_a2d_10411` |
-| Franka arrange flowers | `pisepv1_franka_arrange_flowers` |
-
-The `ablation/dam-bidirectional` branch contains the arm–hand attention ablation.
+| A2D 10411 | `pisepv1_a2d_10411_attn_bidirectional` |
+| Franka arrange flowers | `pisepv1_franka_arrange_flowers_attn_bidirectional` |
 
 For A2D 10411, set `DATA_ROOT` to the directory containing `10411/task_8647/`,
 `NORM_ROOT` to the directory containing the `a2d_10411` norm bundle, and
@@ -30,8 +35,8 @@ For A2D 10411, set `DATA_ROOT` to the directory containing `10411/task_8647/`,
 
 ```bash
 HF_LEROBOT_HOME="$DATA_ROOT/10411" \
-  uv run scripts/train.py pisepv1_a2d_10411 \
-  --exp-name dam-a2d --checkpoint-base-dir "$CHECKPOINT_ROOT" \
+  uv run scripts/train.py pisepv1_a2d_10411_attn_bidirectional \
+  --exp-name dam-a2d-bidirectional --checkpoint-base-dir "$CHECKPOINT_ROOT" \
   --data.assets.assets-dir "$NORM_ROOT" --data.assets.asset-id a2d_10411
 ```
 

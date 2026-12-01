@@ -23,10 +23,10 @@ from openpi.shared import array_typing as at
 
 
 def make_suffix_ar_mask(action_horizon: int) -> jnp.ndarray:
-    """Put arm and hand in successive blocks so only hand queries can read both."""
+    """Put all arm and hand actions in one block after the prefix."""
     if action_horizon <= 0:
         raise ValueError(f"action_horizon must be positive, got {action_horizon}")
-    return jnp.asarray(([True] + [False] * (action_horizon - 1)) * 2, dtype=jnp.bool_)
+    return jnp.asarray([True] + [False] * (2 * action_horizon - 1), dtype=jnp.bool_)
 
 
 class Pi0_sep_v1(_model.BaseModel):  # noqa: N801 - checkpoint/config API name.

@@ -16,6 +16,8 @@ def test_pisep_templates_share_base_norm_and_derive_action_positions(dataset, ar
     base = config.get_config(f"pi05_{dataset}")
     main = config.get_config(f"pisepv1_{dataset}")
 
+    ablation = config.get_config(f"pisepv1_{dataset}_attn_bidirectional")
+    assert ablation == dataclasses.replace(main, name=ablation.name)
     assert isinstance(main.model, pi0_config.Pi05SEPV1Config)
     assert main.data == base.data
     assert main.weight_loader == base.weight_loader
